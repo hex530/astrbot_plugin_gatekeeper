@@ -122,6 +122,7 @@ input:checked+.slider::before{transform:translateX(18px)}
 .moji-entry{display:flex;align-items:center;gap:10px;padding:9px 12px;background:var(--bg);border:1.5px solid var(--border);border-radius:10px;margin-bottom:7px}
 .me-desc{font-size:13px;flex:1}
 .me-meta{font-size:11px;color:var(--texts);text-align:right;flex-shrink:0}
+.me-thumb{width:42px;height:42px;border-radius:9px;object-fit:cover;flex-shrink:0;background:var(--c1l);border:1.5px solid var(--border)}
 
 /* 主题格子 */
 .theme-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
@@ -447,14 +448,6 @@ input:checked+.slider::before{transform:translateX(18px)}
   <div class="card">
     <div class="card-head"><span class="ci">🎨</span><h2>界面主题</h2></div>
     <div class="card-body"><div class="theme-grid" id="theme-grid"></div></div>
-  </div>
-  <div class="card">
-    <div class="card-head"><span class="ci">ℹ️</span><h2>关于</h2></div>
-    <div class="card-body" style="font-size:13px;color:var(--texts);line-height:1.9">
-      <p>🏮 <b style="color:var(--text)">Gatekeeper</b> · 门禁插件 v1.3.3</p>
-      <p>门禁系统 · 双模型验证 · 表情包缓存</p>
-      <p>by 夕小柠 · 为 陆渊 bot 定制 🌸</p>
-    </div>
   </div>
 </div>
 
@@ -789,7 +782,8 @@ async function loadMoji() {
   document.getElementById('moji-count').textContent=entries.length;
   const el=document.getElementById('moji-cache-list');
   if(!entries.length){el.innerHTML='<div class="empty"><div class="ei">🖼️</div>缓存为空</div>';return}
-  el.innerHTML=entries.slice(0,50).map(([,info])=>`<div class="moji-entry"><span style="font-size:18px">🖼️</span><div class="me-desc">${esc(info.desc||'（无描述）')}</div><div class="me-meta">×${info.use_count||0}<br/>${fmtTs(info.last_used)}</div></div>`).join('');
+  el.innerHTML=entries.slice(0,50).map(([h,info])=> `<div class="moji-entry">`+(info.has_thumb!==false?`<img class="me-thumb" data-h="${esc(h)}" alt=""/>`:'<span style="font-size:18px">🖼️</span>')+`<div class="me-desc">${esc(info.desc||'（无描述）')}</div><div class="me-meta">×${info.use_count||0}<br/>${fmtTs(info.last_used)}</div></div>`).join('');
+  el.querySelectorAll('img.me-thumb[data-h]').forEach(function(img){var _h=img.getAttribute('data-h');if(!_h)return;bridge.apiGet('moji_thumb',{h:_h}).then(function(r){var _u=(r&&r.data_url)||(r&&r.data&&r.data.data_url);if(_u){img.src=_u;}else{img.outerHTML='<span style="font-size:18px">🖼️</span>';}}).catch(function(){img.outerHTML='<span style="font-size:18px">🖼️</span>';});});
 }
 async function clearMoji() {
   if(!confirm('确认清空全部表情包缓存？'))return;
