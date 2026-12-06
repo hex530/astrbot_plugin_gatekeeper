@@ -168,6 +168,112 @@ def _moji_evict(cache: dict, limit: int) -> dict:
     return cache
 
 
+_MOJI_THUMB_DIR = None
+
+
+def _moji_thumb_dir():
+    global _MOJI_THUMB_DIR
+    if _MOJI_THUMB_DIR is None:
+        try:
+            _MOJI_THUMB_DIR = DATA_DIR.parent / "astrbot_plugin_quote_tag" / "thumbs"
+        except Exception:
+            _MOJI_THUMB_DIR = False
+    return _MOJI_THUMB_DIR or None
+
+
+def _norm_thumb(s):
+    return re.sub(r"[^0-9a-zA-Z\u4e00-\u9fff]", "", s or "")
+
+
+def _find_moji_source(h, info=None):
+    """回退用：在 quote_tag/stickers 里按 hash 找原图，供没缩略图时兜底。"""
+    td = _moji_thumb_dir()
+    if td is None:
+        return None
+    sdir = td.parent / "stickers"
+    if not sdir.is_dir():
+        return None
+    shared = _load_json(SHARED_STICKER_FILE, {})
+    ent = shared.get(h) if isinstance(shared, dict) else None
+    fn = None
+    if isinstance(ent, dict):
+        fn = ent.get("file")
+    if fn:
+        p = sdir / fn
+        if p.is_file():
+            return p
+    d = info.get("desc") if isinstance(info, dict) else None
+    if d:
+        for p in sdir.iterdir():
+            if Path(p.name).stem == d:
+                return p
+    return None
+
+
+def _find_moji_thumb_path(h, info):
+    td = _moji_thumb_dir()
+    if td is None or not td.is_dir():
+        return None
+    idx = {}
+    for p in td.iterdir():
+        idx.setdefault(_norm_thumb(p.stem), p)
+    shared = _load_json(SHARED_STICKER_FILE, {})
+    nm = None
+    ent = shared.get(h) if isinstance(shared, dict) else None
+    if isinstance(ent, dict):
+        nm = ent.get("file")
+    if not nm and isinstance(info, dict):
+        nm = info.get("desc")
+    stem = Path(nm).stem if nm else ""
+    p = idx.get(_norm_thumb(stem))
+    if p is not None:
+        return p
+    # 回退：quote_tag 可能还没给这张图生成缩略图（比如刚收的动图），
+    # 那就直接用原图，保证前端有图可显，不再裂成占位方块
+    return _find_moji_source(h, info)
+
+
+def _moji_thumb_data_url(h, info=None):
+    p = _find_moji_thumb_path(h, info)
+    if p is None:
+        return ""
+    try:
+        import mimetypes as _mt
+        mime = _mt.guess_type(str(p))[0] or "image/png"
+        return "data:" + mime + ";base64," + base64.b64encode(p.read_bytes()).decode()
+    except Exception:
+        return ""
+
+
+def _attach_moji_thumbs(cache):
+    td = _moji_thumb_dir()
+    if not cache or td is None or not td.is_dir():
+        return cache
+    idx = {}
+    for p in td.iterdir():
+        idx.setdefault(_norm_thumb(p.stem), p)
+    shared = _load_json(SHARED_STICKER_FILE, {})
+    for h, info in cache.items():
+        if not isinstance(info, dict):
+            continue
+        nm = None
+        ent = shared.get(h) if isinstance(shared, dict) else None
+        if isinstance(ent, dict):
+            nm = ent.get("file")
+        if not nm:
+            nm = info.get("desc")
+        stem = Path(nm).stem if nm else ""
+        p = idx.get(_norm_thumb(stem))
+        if p is None:
+            p = _find_moji_source(h, info)
+        if p is not None:
+            try:
+                info["has_thumb"] = True
+            except Exception:
+                pass
+    return cache
+
+
 # ── 错误静默模式 数据层 ────────────────────────────────────────────────────
 
 def _load_error_silence() -> dict: return _load_json(ERROR_SILENCE_FILE, {})
@@ -312,7 +418,7 @@ class _GKLogCaptureHandler(logging.Handler):
     "astrbot_plugin_gatekeeper",
     "夕小柠",
     "门禁插件 · 门禁系统 + 双模型验证 + 表情包缓存 + 错误静默模式 + 日志监控AI讲解",
-    "1.3.8",
+    "1.4.0",
 )
 class GatekeeperPlugin(Star):
 
@@ -455,6 +561,7 @@ class GatekeeperPlugin(Star):
         self.context.register_web_api(f"/{P}/intercept_log", self._api_intercept_log, ["GET"],    "拦截记录")
         self.context.register_web_api(f"/{P}/gate_log",      self._api_gate_log,      ["GET"],    "门禁日志")
         self.context.register_web_api(f"/{P}/moji_cache",    self._api_moji_get,      ["GET"],    "表情包缓存")
+        self.context.register_web_api(f"/{P}/moji_thumb",   self._api_moji_thumb,    ["GET"],    "表情包缩略图")
         self.context.register_web_api(f"/{P}/moji_clear",    self._api_moji_clear,    ["POST"],   "清空缓存")
         self.context.register_web_api(f"/{P}/gate_log_clear",      self._api_gate_log_clear,      ["POST"], "清空门禁记录")
         self.context.register_web_api(f"/{P}/intercept_log_clear", self._api_intercept_log_clear, ["POST"], "清空拦截记录")
@@ -531,7 +638,30 @@ class GatekeeperPlugin(Star):
 
     async def _api_moji_get(self):
         from quart import jsonify
-        return jsonify(_load_moji())
+        return jsonify(_attach_moji_thumbs(_load_moji()))
+
+    async def _api_moji_thumb(self):
+        from astrbot.api.web import json_response
+        h = ""
+        try:
+            from astrbot.api.web import request as _r
+            h = str(_r.query.get("h", "") or "").strip()
+        except Exception:
+            h = ""
+        if not h:
+            try:
+                from quart import request as _q
+                _a = getattr(_q, "args", None)
+                h = str((_a.get("h", "") if _a is not None else "") or "").strip()
+            except Exception:
+                h = ""
+        if not h:
+            logger.info("[Gatekeeper] moji_thumb: no h")
+            return json_response({"ok": False, "msg": "missing h"})
+        info = _load_moji().get(h) or {}
+        _du = _moji_thumb_data_url(h, info)
+        logger.info("[Gatekeeper] moji_thumb h=" + h[:8] + " len=" + str(len(_du)))
+        return json_response({"ok": True, "data": {"data_url": _du}})
 
     async def _api_moji_clear(self):
         from quart import jsonify
@@ -720,6 +850,8 @@ class GatekeeperPlugin(Star):
 
     @filter.event_message_type(filter.EventMessageType.ALL, priority=100)
     async def on_message(self, event: AstrMessageEvent):
+        if event.get_platform_name() == "wecom":
+            return
         # 0a. 防御性检查：过滤掉没有真实发送者的事件（例如 QQ 名片点赞等通知类事件，
         #     这类事件没有真实发送者，get_sender_id() 会返回 None，绝不应触发门禁等任何逻辑）
         sender_id_raw = event.get_sender_id()
@@ -990,7 +1122,7 @@ class GatekeeperPlugin(Star):
         elif action == "observe":
             g        = self.config.get("gate", {})
             interval = g.get("observe_interval_hours", 2)
-            # 允许对"还没有门禁记录"的 QQ 号直接设为观察（管理员手打号码、或先清过待处理记录），
+            # 允许为"还没有门禁记录"的 QQ 号直接设为观察（管理员手打号码、或先清过待处理记录），
             # 旧版本只在 uid 已存在时才建条目，但下面拼日志时又无条件访问 gate[uid]，直接 KeyError。
             if uid not in gate:
                 gate[uid] = {
